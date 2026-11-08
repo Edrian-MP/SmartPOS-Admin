@@ -209,27 +209,25 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 }
 
 function BrandMark() {
-  const gradientId = useId();
   return (
-    <svg className="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
-      <defs>
-        <linearGradient id={gradientId} x1="8" y1="8" x2="40" y2="40">
-          <stop offset="0" stopColor="#59B7F0" />
-          <stop offset="1" stopColor="#2DD4BF" />
-        </linearGradient>
-      </defs>
+    <svg
+      className="brand-mark"
+      viewBox="0 0 48 48"
+      aria-hidden="true"
+      shapeRendering="geometricPrecision"
+    >
       <path
-        d="M28.5 40V10.5h5a8.5 8.5 0 0 1 0 17h-5"
+        d="M24 41V7h7.5a8.5 8.5 0 0 1 0 17H24"
         fill="none"
-        stroke="#2DD4BF"
+        stroke="#00A7E1"
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeWidth="6"
       />
       <path
-        d="M36.5 10.5H18.75a8.25 8.25 0 0 0 0 16.5h10.5a6.75 6.75 0 0 1 0 13.5H11.5"
+        d="M24 7h-7.5a8.5 8.5 0 0 0 0 17H24h7.5a8.5 8.5 0 0 1 0 17h-22"
         fill="none"
-        stroke={`url(#${gradientId})`}
+        stroke="#00A7E1"
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeWidth="6"
