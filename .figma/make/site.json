@@ -1,0 +1,14 @@
+{
+  "title": "SmartPOS Admin",
+  "description": "A responsive SmartPOS website helps businesses explore point-of-sale solutions and access existing services through a polished, easy-to-use experience on desktop and mobile.",
+  "icons": {
+    "icon": "./favicon.png"
+  },
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
