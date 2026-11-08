@@ -791,7 +791,7 @@ export default function App() {
           </div>
           <div className="login-copy">
             <span className="eyebrow">Administration workspace</span>
-            <h1>Welcome back</h1>
+            <h1>Welcome back!</h1>
             <p>Sign in to manage inventory, review sales, and monitor store performance.</p>
           </div>
           <form className="login-form" onSubmit={login}>
@@ -800,7 +800,7 @@ export default function App() {
               <input
                 name="email"
                 type="email"
-                placeholder="admin@smartpos.com"
+                placeholder="smartpos@sgmail.com"
                 required
                 autoComplete="username"
               />
