@@ -800,7 +800,7 @@ export default function App() {
               <input
                 name="email"
                 type="email"
-                placeholder="smartpos@sgmail.com"
+                placeholder="smartpos@gmail.com"
                 required
                 autoComplete="username"
               />
