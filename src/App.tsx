@@ -1,5 +1,9 @@
 import { createClient, type RealtimeChannel } from "@supabase/supabase-js";
 import { FormEvent, ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  describeDifference, type ItemStockExport, kg, parseActualKg, sameStockReport, stockDifference,
+} from "./itemStockExport";
+import { createItemStockReport, escapeHtml, itemStockPdfMarkup } from "./itemStockReport";
 
 // Supabase connection (same project as the original POS Admin index.html).
 // Can be overridden at build time with VITE_SUPABASE_URL / VITE_SUPABASE_KEY.
@@ -269,15 +273,6 @@ function formatDay(value: string | null | undefined, withYear = true) {
 
 function dateInputValue(date: Date) {
   return date.toISOString().slice(0, 10);
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/'/g, "&#39;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function stockState(product: Product) {
@@ -932,7 +927,7 @@ export default function App() {
       </main>
 
       {modal && (
-        <ModalFrame onClose={() => setModal(null)}>
+        <ModalFrame label={modal === "export" ? "Export Activity" : undefined} onClose={() => setModal(null)}>
           {modal === "add" && (
             <AddProductForm onSubmit={addProduct} onClose={() => setModal(null)} busy={busy} />
           )}
@@ -952,7 +947,13 @@ export default function App() {
               busy={busy}
             />
           )}
-          {modal === "export" && <ExportForm onClose={() => setModal(null)} notify={notify} />}
+          {modal === "export" && (
+            <ExportForm
+              products={section === "sales" ? products : undefined}
+              onClose={() => setModal(null)}
+              notify={notify}
+            />
+          )}
         </ModalFrame>
       )}
     </div>
@@ -1455,13 +1456,13 @@ function Pagination<T>({ paged }: { paged: Paged<T> }) {
   );
 }
 
-function ModalFrame({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+function ModalFrame({ children, label, onClose }: { children: ReactNode; label?: string; onClose: () => void }) {
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
-      <div className="modal-card" role="dialog" aria-modal="true">
+      <div className="modal-card" role="dialog" aria-modal="true" aria-label={label}>
         {children}
       </div>
     </div>
@@ -1638,16 +1639,155 @@ function exportReportMarkup(
         `<tr><td>${escapeHtml(formatDate(row.timestamp))}</td><td>${escapeHtml(row.product_name)}</td><td>${num(row.quantity).toFixed(3)} kg</td><td>${escapeHtml(row.adjustment_type)}</td><td>${escapeHtml(row.notes)}</td></tr>`,
     )
     .join("");
+  return exportDocument(
+    "SmartPOS Activity Report",
+    `<p>${escapeHtml(startDate)} to ${escapeHtml(endDate)}</p><h2>Sales History (${data.sales.length})</h2><table><thead><tr><th>Time</th><th>Transaction</th><th>Items</th><th>Total</th><th>Seller</th><th>Method</th></tr></thead><tbody>${salesRows || '<tr><td colspan="6">No sales recorded in this period.</td></tr>'}</tbody></table><h2>Inventory Adjustments (${data.adjustments.length})</h2><table><thead><tr><th>Time</th><th>Product</th><th>Quantity</th><th>Type</th><th>Reason</th></tr></thead><tbody>${adjustmentRows || '<tr><td colspan="5">No adjustments recorded in this period.</td></tr>'}</tbody></table>`,
+    forExcel,
+  );
+}
+
+function exportDocument(title: string, body: string, forExcel: boolean) {
   const styles = forExcel
     ? "body{font-family:Arial;color:#26394A}h1{color:#2C4054}h2{color:#2D85BB;margin-top:28px}table{width:100%;border-collapse:collapse;margin-bottom:20px}th{background:#2C4054;color:white;text-align:left}th,td{border:1px solid #DCE3E9;padding:8px}tr:nth-child(even){background:#F3F5F8}"
     : "body{font-family:Arial,sans-serif;color:#26394A;padding:32px}h1{color:#2C4054;margin-bottom:4px}p{color:#6D7D8B;margin-top:0}h2{color:#2D85BB;margin-top:28px}table{width:100%;border-collapse:collapse;margin-bottom:24px;font-size:11px}th{background:#2C4054;color:white;text-align:left}th,td{border:1px solid #DCE3E9;padding:7px}tr:nth-child(even){background:#F3F5F8}@media print{body{padding:0}}";
-  return `<!doctype html><html><head><meta charset="utf-8"><title>SmartPOS Activity Report</title><style>${styles}</style></head><body><h1>SmartPOS Activity Report</h1><p>${escapeHtml(startDate)} to ${escapeHtml(endDate)}</p><h2>Sales History (${data.sales.length})</h2><table><thead><tr><th>Time</th><th>Transaction</th><th>Items</th><th>Total</th><th>Seller</th><th>Method</th></tr></thead><tbody>${salesRows || '<tr><td colspan="6">No sales recorded in this period.</td></tr>'}</tbody></table><h2>Inventory Adjustments (${data.adjustments.length})</h2><table><thead><tr><th>Time</th><th>Product</th><th>Quantity</th><th>Type</th><th>Reason</th></tr></thead><tbody>${adjustmentRows || '<tr><td colspan="5">No adjustments recorded in this period.</td></tr>'}</tbody></table></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${styles}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
+}
+
+async function fetchItemStock(productId: string) {
+  const { data, error } = await db.rpc("get_per_item_stock_export", { p_product_id: productId });
+  if (error) {
+    throw new Error(
+      error.code === "PGRST202" ? "Per-item export needs the Supabase update." : error.message,
+    );
+  }
+  return data as ItemStockExport;
+}
+
+type ItemExportDraft = {
+  snapshot: ItemStockExport | null;
+  actualInput: string;
+  error: string;
+};
+
+const emptyItemDraft: ItemExportDraft = { snapshot: null, actualInput: "", error: "" };
+
+function ItemExportEntry({
+  product,
+  draft,
+  exporting,
+  update,
+}: {
+  product: Product;
+  draft: ItemExportDraft;
+  exporting: boolean;
+  update: (id: number, changes: Partial<ItemExportDraft>) => void;
+}) {
+  const [retry, setRetry] = useState(0);
+  const { snapshot, actualInput, error } = draft;
+  const productId = product.id;
+  const recorded = snapshot?.recordedKg ?? null;
+  const actual = parseActualKg(actualInput);
+  const difference =
+    recorded !== null && actual !== null ? stockDifference(recorded, actual) : null;
+
+  useEffect(() => {
+    let active = true;
+    update(productId, { snapshot: null, error: "" });
+    fetchItemStock(String(productId))
+      .then((snapshot) => {
+        if (active) update(productId, { snapshot });
+      })
+      .catch((error) => {
+        if (active) update(productId, { error: errorMessage(error) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [productId, retry, update]);
+
+  return (
+    <section className="item-export-entry" aria-label={product.name}>
+      <h3>{product.name}</h3>
+      {error ? (
+        <p className="item-export-note" role="alert">
+          {error}{" "}
+          <button
+            className="item-export-retry"
+            type="button"
+            disabled={exporting}
+            onClick={() => setRetry((attempt) => attempt + 1)}
+          >
+            Retry
+          </button>
+        </p>
+      ) : snapshot ? (
+        <div className="item-export-summary">
+          <p>
+            {snapshot.restockAt
+              ? `Last restock ${formatDate(snapshot.restockAt)} · +${kg(snapshot.restockKg)}`
+              : "No restock recorded."}
+          </p>
+          <dl>
+            {snapshot.restockAt && (
+              <>
+                <div>
+                  <dt>Before restock</dt>
+                  <dd>{kg(snapshot.beforeRestockKg)}</dd>
+                </div>
+                <div>
+                  <dt>After restock</dt>
+                  <dd>{kg(snapshot.afterRestockKg)}</dd>
+                </div>
+              </>
+            )}
+            <div>
+              <dt>Recorded stock now</dt>
+              <dd>{kg(recorded)}</dd>
+            </div>
+          </dl>
+        </div>
+      ) : (
+        <p className="item-export-note" role="status">
+          Loading item stock…
+        </p>
+      )}
+      <label className="form-field">
+        <span>Actual stock on hand (kg)</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          min="0"
+          max="999999999.9999"
+          step="0.0001"
+          value={actualInput}
+          disabled={exporting || recorded === null}
+          placeholder="e.g. 10"
+          onChange={(event) => update(productId, { actualInput: event.target.value })}
+        />
+      </label>
+      {snapshot && recorded === null && (
+        <p className="item-export-note">Recorded stock is unavailable for this item.</p>
+      )}
+      {actualInput && actual === null && (
+        <p className="item-export-note" role="alert">
+          Enter 0 or more, with up to 4 decimal places.
+        </p>
+      )}
+      {difference !== null && (
+        <p className={`item-export-difference${difference > 0 ? " shortage" : ""}`} role="status">
+          {describeDifference(difference)}
+        </p>
+      )}
+    </section>
+  );
 }
 
 function ExportForm({
+  products,
   onClose,
   notify,
 }: {
+  products?: Product[];
   onClose: () => void;
   notify: (message: string, ok?: boolean) => void;
 }) {
@@ -1658,9 +1798,37 @@ function ExportForm({
   });
   const [endDate, setEndDate] = useState(() => dateInputValue(new Date()));
   const [exporting, setExporting] = useState(false);
+  const [perItem, setPerItem] = useState(false);
+  const [selection, setSelection] = useState<number[] | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, ItemExportDraft>>({});
+  const defaultSelection = products?.[0] ? [products[0].id] : [];
+  const selectedIds = selection ?? defaultSelection;
+  const selected = (products ?? []).filter((product) => selectedIds.includes(product.id));
+  const ready = selected.flatMap(({ id, name }) => {
+    const draft = drafts[id];
+    const actual = parseActualKg(draft?.actualInput ?? "");
+    if (!draft?.snapshot || draft.snapshot.recordedKg === null || draft.error || actual === null)
+      return [];
+    return [{ id, name, actual, snapshot: draft.snapshot }];
+  });
+  const canExportItems = selected.length > 0 && ready.length === selected.length;
+
+  const updateDraft = useCallback((id: number, changes: Partial<ItemExportDraft>) => {
+    setDrafts((current) => ({
+      ...current,
+      [id]: { ...(current[id] ?? emptyItemDraft), ...changes },
+    }));
+  }, []);
+
+  function selectItem(id: number, checked: boolean) {
+    setSelection(checked ? [...selectedIds, id] : selectedIds.filter((item) => item !== id));
+    if (!checked) updateDraft(id, emptyItemDraft);
+  }
 
   async function exportFile(format: "Excel" | "PDF") {
-    if (!startDate || !endDate || startDate > endDate) {
+    if (perItem) {
+      if (!canExportItems) return;
+    } else if (!startDate || !endDate || startDate > endDate) {
       notify("Select a valid date range.", false);
       return;
     }
@@ -1674,19 +1842,54 @@ function ExportForm({
 
     setExporting(true);
     try {
-      const data = await getExportData(startDate, endDate);
-      const markup = exportReportMarkup(data, startDate, endDate, format === "Excel");
+      let filename = `smartpos-activity-${startDate}-to-${endDate}`;
+      let markup = "";
+      let workbook: Blob | undefined;
+      if (perItem) {
+        const fresh = await Promise.all(
+          ready.map(async (item) => {
+            try {
+              return { ...item, latest: await fetchItemStock(String(item.id)) };
+            } catch (error) {
+              throw new Error(`Couldn’t check ${item.name}. ${errorMessage(error)}`);
+            }
+          }),
+        );
+        const changed = fresh.filter(({ snapshot, latest }) => !sameStockReport(snapshot, latest));
+        if (changed.length) {
+          for (const item of changed) updateDraft(item.id, { snapshot: item.latest });
+          reportWindow?.close();
+          notify("Stock changed. Check the updated numbers before exporting.", false);
+          return;
+        }
+        const reports = fresh.map(({ latest, actual }) => createItemStockReport(latest, actual));
+        if (format === "Excel") {
+          const { itemStockWorkbook } = await import("./itemStockWorkbook");
+          workbook = await itemStockWorkbook(reports);
+        } else {
+          markup = itemStockPdfMarkup(reports);
+        }
+        const first = reports[0].snapshot;
+        const name = first.productName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+        filename = `smartpos-stock-${reports.length === 1 ? name || "item" : "items"}-${first.checkedAt.slice(0, 10)}`;
+      } else {
+        const data = await getExportData(startDate, endDate);
+        markup = exportReportMarkup(data, startDate, endDate, format === "Excel");
+      }
       if (format === "Excel") {
         const url = URL.createObjectURL(
-          new Blob([markup], { type: "application/vnd.ms-excel;charset=utf-8" }),
+          workbook ?? new Blob([markup], { type: "application/vnd.ms-excel;charset=utf-8" }),
         );
         const anchor = document.createElement("a");
         anchor.href = url;
-        anchor.download = `smartpos-activity-${startDate}-to-${endDate}.xls`;
+        anchor.download = `${filename}.${workbook ? "xlsx" : "xls"}`;
         anchor.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         onClose();
-        notify("Activity was exported to Excel.");
+        notify(perItem ? "Stock report was exported to Excel." : "Activity was exported to Excel.");
         return;
       }
       if (reportWindow) {
@@ -1696,42 +1899,99 @@ function ExportForm({
         window.setTimeout(() => reportWindow.print(), 250);
       }
       onClose();
-      notify(`PDF export prepared for ${startDate} to ${endDate}.`);
+      notify(
+        perItem
+          ? "Stock report is ready to print or save as PDF."
+          : `PDF export prepared for ${startDate} to ${endDate}.`,
+      );
     } catch (error) {
       reportWindow?.close();
-      notify(`Export failed: ${errorMessage(error)}`, false);
+      notify(`Export failed. ${errorMessage(error)}`, false);
     } finally {
       setExporting(false);
     }
   }
+
   return (
-    <form onSubmit={(e) => e.preventDefault()}>
+    <form onSubmit={(event) => event.preventDefault()}>
       <ModalHeader
         title="Export Activity"
-        description="Choose a date range. The export includes sales history and inventory adjustments."
+        description={
+          perItem
+            ? "Select items and enter the kilos you have on hand for each."
+            : "Choose a date range. The export includes sales history and inventory adjustments."
+        }
       />
-      <div className="form-row">
-        <label className="form-field">
-          <span>From</span>
+      {products && (
+        <label className="per-item-toggle">
           <input
-            type="date"
-            required
-            value={startDate}
-            max={endDate}
-            onChange={(event) => setStartDate(event.target.value)}
+            type="checkbox"
+            role="switch"
+            checked={perItem}
+            disabled={exporting}
+            onChange={(event) => setPerItem(event.target.checked)}
           />
+          <span>Per item</span>
         </label>
-        <label className="form-field">
-          <span>To</span>
-          <input
-            type="date"
-            required
-            value={endDate}
-            min={startDate}
-            onChange={(event) => setEndDate(event.target.value)}
-          />
-        </label>
-      </div>
+      )}
+      {perItem ? (
+        <>
+          <fieldset className="item-export-picker">
+            <legend>Items to export</legend>
+            <div className="item-export-options">
+              {(products ?? []).map((product) => (
+                <label key={product.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(product.id)}
+                    disabled={exporting}
+                    onChange={(event) => selectItem(product.id, event.target.checked)}
+                  />
+                  <span>{product.name}</span>
+                </label>
+              ))}
+            </div>
+            {!products?.length && <p className="item-export-note">Add an item first.</p>}
+          </fieldset>
+          <div className="item-export-entries">
+            {selected.map((product) => (
+              <ItemExportEntry
+                key={product.id}
+                product={product}
+                draft={drafts[product.id] ?? emptyItemDraft}
+                exporting={exporting}
+                update={updateDraft}
+              />
+            ))}
+          </div>
+          {selected.length > 0 && (
+            <p className="item-export-note">Export once sales and stock changes are synced.</p>
+          )}
+        </>
+      ) : (
+        <div className="form-row">
+          <label className="form-field">
+            <span>From</span>
+            <input
+              type="date"
+              required
+              value={startDate}
+              max={endDate}
+              onChange={(event) => setStartDate(event.target.value)}
+            />
+          </label>
+          <label className="form-field">
+            <span>To</span>
+            <input
+              type="date"
+              required
+              value={endDate}
+              min={startDate}
+              onChange={(event) => setEndDate(event.target.value)}
+            />
+          </label>
+        </div>
+      )}
       <div className="modal-actions export-actions">
         <button className="cancel-button" onClick={onClose} type="button">
           Cancel
@@ -1740,7 +2000,7 @@ function ExportForm({
           className="primary-button"
           onClick={() => exportFile("Excel")}
           type="button"
-          disabled={exporting}
+          disabled={exporting || (perItem && !canExportItems)}
         >
           Excel
         </button>
@@ -1748,7 +2008,7 @@ function ExportForm({
           className="primary-button"
           onClick={() => exportFile("PDF")}
           type="button"
-          disabled={exporting}
+          disabled={exporting || (perItem && !canExportItems)}
         >
           PDF
         </button>
@@ -1784,3 +2044,6 @@ function ModalActions({
 function Footer() {
   return <footer>© 2026 SmartPOS by Monforge</footer>;
 }
+
+
+
