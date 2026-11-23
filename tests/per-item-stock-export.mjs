@@ -7,6 +7,13 @@ import {
   sameStockReport,
   stockDifference,
 } from "../src/itemStockExport.ts";
+import {
+  parseRecordedTimestamp,
+  shiftCalendarDate,
+  storeDate,
+  storeDateRange,
+  storeWallTime,
+} from "../src/storeTime.ts";
 
 const db = new PGlite();
 const migration = await readFile(
@@ -98,8 +105,41 @@ try {
   assert.equal(describeDifference(stockDifference(25, 25)), "Stock matches");
   assert.equal(sameStockReport(cabbage, { ...cabbage, checkedAt: "later" }), true);
   assert.equal(sameStockReport(cabbage, { ...cabbage, recordedKg: 20 }), false);
+
+  // Nov 24 starts while the UTC calendar still says Nov 23.
+  assert.equal(storeDate("2026-11-23T15:59:59.999Z"), "2026-11-23");
+  assert.equal(storeDate("2026-11-23T16:00:00Z"), "2026-11-24");
+  assert.equal(storeDate("2026-11-23T16:15:30+00:00"), "2026-11-24");
+  assert.equal(parseRecordedTimestamp("2026-11-23T16:15:30.123456").toISOString(), "2026-11-23T16:15:30.123Z");
+  assert.equal(storeWallTime("2026-11-23T16:15:30Z").toISOString(), "2026-11-24T00:15:30.000Z");
+  assert.equal(shiftCalendarDate("2027-01-01", -30), "2026-12-02");
+  assert.deepEqual(storeDateRange("2026-12-31", "2026-12-31"), {
+    start: "2026-12-30T16:00:00.000Z",
+    endExclusive: "2026-12-31T16:00:00.000Z",
+  });
+  const { start, endExclusive } = storeDateRange("2026-11-24", "2026-11-24");
+  const edgeTimes = await db.query(`
+    with events (event, recorded_at) as (values
+      ('1 before', '2026-11-23T15:59:59.999Z'::timestamptz),
+      ('2 first', '2026-11-23T16:00:00Z'::timestamptz),
+      ('3 last', '2026-11-24T15:59:59.999Z'::timestamptz),
+      ('4 after', '2026-11-24T16:00:00Z'::timestamptz)
+    )
+    select
+      array_agg(event order by event) filter (
+        where recorded_at at time zone 'UTC' >= $1::timestamp
+          and recorded_at at time zone 'UTC' < $2::timestamp
+      ) sales,
+      array_agg(event order by event) filter (
+        where recorded_at >= $3::timestamptz and recorded_at < $4::timestamptz
+      ) adjustments
+    from events
+  `, [start.slice(0, -1), endExclusive.slice(0, -1), start, endExclusive]);
+  assert.deepEqual(edgeTimes.rows, [
+    { sales: ["2 first", "3 last"], adjustments: ["2 first", "3 last"] },
+  ]);
   console.log(
-    "Passed migration, historical and baseline limits, role access, and weight comparisons.",
+    "Passed migration, historical and baseline limits, role access, weight comparisons, and Manila date boundaries.",
   );
 } catch (error) {
   console.error(error.message, error.where ?? "", error.internalQuery ?? "");

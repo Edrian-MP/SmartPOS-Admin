@@ -1,4 +1,5 @@
 import { describeDifference, type ItemStockExport, kg, stockDifference } from "./itemStockExport";
+import { STORE_TIME_ZONE } from "./storeTime";
 
 export const reportColors = {
   navy: "#25384a",
@@ -16,6 +17,7 @@ const resultColors = {
 };
 
 const dateTime = new Intl.DateTimeFormat("en-PH", {
+  timeZone: STORE_TIME_ZONE,
   dateStyle: "medium",
   timeStyle: "medium",
 });

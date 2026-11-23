@@ -4,6 +4,9 @@ import {
   describeDifference, type ItemStockExport, kg, parseActualKg, sameStockReport, stockDifference,
 } from "./itemStockExport";
 import { createItemStockReport, escapeHtml, itemStockPdfMarkup } from "./itemStockReport";
+import {
+  parseRecordedTimestamp, shiftCalendarDate, storeDate, storeDateRange, STORE_TIME_ZONE,
+} from "./storeTime";
 
 // Supabase connection (same project as the original POS Admin index.html).
 // Can be overridden at build time with VITE_SUPABASE_URL / VITE_SUPABASE_KEY.
@@ -252,7 +255,7 @@ function peso(value: unknown) {
 }
 
 function formatDate(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString() : "";
+  return value ? parseRecordedTimestamp(value).toLocaleString(undefined, { timeZone: STORE_TIME_ZONE }) : "";
 }
 
 function parseDay(value: string | null | undefined) {
@@ -269,10 +272,6 @@ function formatDay(value: string | null | undefined, withYear = true) {
     day: "numeric",
     ...(withYear ? { year: "numeric" } : {}),
   });
-}
-
-function dateInputValue(date: Date) {
-  return date.toISOString().slice(0, 10);
 }
 
 function stockState(product: Product) {
@@ -1598,19 +1597,19 @@ function DeleteProductForm({
 }
 
 async function getExportData(startDate: string, endDate: string) {
-  const endExclusive = new Date(`${endDate}T00:00:00`);
-  endExclusive.setDate(endExclusive.getDate() + 1);
+  const { start, endExclusive } = storeDateRange(startDate, endDate);
+  // owner_history uses UTC clock values in a timestamp column without a timezone.
   const [salesResult, adjustmentsResult] = await Promise.all([
     db
       .from("owner_history")
       .select(SALES_COLUMNS)
-      .gte("sale_time", `${startDate}T00:00:00`)
-      .lt("sale_time", endExclusive.toISOString()),
+      .gte("sale_time", start.slice(0, -1))
+      .lt("sale_time", endExclusive.slice(0, -1)),
     db
       .from("inventory_adjustments")
       .select(ADJUSTMENT_COLUMNS)
-      .gte("timestamp", `${startDate}T00:00:00`)
-      .lt("timestamp", endExclusive.toISOString())
+      .gte("timestamp", start)
+      .lt("timestamp", endExclusive)
       .order("timestamp", { ascending: false }),
   ]);
   const failed = [salesResult, adjustmentsResult].find((result) => result.error);
@@ -1791,12 +1790,8 @@ function ExportForm({
   onClose: () => void;
   notify: (message: string, ok?: boolean) => void;
 }) {
-  const [startDate, setStartDate] = useState(() => {
-    const start = new Date();
-    start.setDate(start.getDate() - 30);
-    return dateInputValue(start);
-  });
-  const [endDate, setEndDate] = useState(() => dateInputValue(new Date()));
+  const [endDate, setEndDate] = useState(() => storeDate(new Date()));
+  const [startDate, setStartDate] = useState(() => shiftCalendarDate(endDate, -30));
   const [exporting, setExporting] = useState(false);
   const [perItem, setPerItem] = useState(false);
   const [selection, setSelection] = useState<number[] | null>(null);
@@ -1874,7 +1869,7 @@ function ExportForm({
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "");
-        filename = `smartpos-stock-${reports.length === 1 ? name || "item" : "items"}-${first.checkedAt.slice(0, 10)}`;
+        filename = `smartpos-stock-${reports.length === 1 ? name || "item" : "items"}-${storeDate(first.checkedAt)}`;
       } else {
         const data = await getExportData(startDate, endDate);
         markup = exportReportMarkup(data, startDate, endDate, format === "Excel");

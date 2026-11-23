@@ -4,6 +4,7 @@ import writeExcelFile, {
   type SheetData,
 } from "write-excel-file/universal";
 import { type ItemStockReport, reportColors } from "./itemStockReport";
+import { storeWallTime } from "./storeTime";
 
 const { navy, muted, line, blueTint, paperTint, white } = reportColors;
 const bottomRule = { bottomBorderColor: line, bottomBorderStyle: "thin" } as const;
@@ -27,21 +28,6 @@ function weightCell(value: number | null, style: CellObject): CellObject {
     alignVertical: "center",
     ...style,
   };
-}
-
-function localExcelDate(value: string) {
-  const time = new Date(value);
-  // Excel dates have no timezone. Preserve the time shown in the dashboard and PDF.
-  return new Date(
-    Date.UTC(
-      time.getFullYear(),
-      time.getMonth(),
-      time.getDate(),
-      time.getHours(),
-      time.getMinutes(),
-      time.getSeconds(),
-    ),
-  );
 }
 
 const excelDateFormat = "mmm d, yyyy h:mm:ss AM/PM";
@@ -101,7 +87,7 @@ function singleItemWorkbook(report: ItemStockReport) {
         indent: 1,
         alignVertical: "center",
       },
-      ...merged(localExcelDate(snapshot.checkedAt), 2, {
+      ...merged(storeWallTime(snapshot.checkedAt), 2, {
         format: excelDateFormat,
         textColor: muted,
       }),
@@ -129,7 +115,7 @@ function singleItemWorkbook(report: ItemStockReport) {
     [
       ...merged("Restock date", 2, { height: 23, textColor: muted, ...bottomRule }),
       {
-        value: snapshot.restockAt ? localExcelDate(snapshot.restockAt) : "Not recorded",
+        value: snapshot.restockAt ? storeWallTime(snapshot.restockAt) : "Not recorded",
         format: snapshot.restockAt ? excelDateFormat : undefined,
         align: "right",
         alignVertical: "center",
@@ -216,7 +202,7 @@ export function itemStockWorkbook(reports: ItemStockReport[]) {
       const numberStyle = { ...textStyle, align: "right" } as const;
       const dateCell = (date: string | null): CellObject => ({
         ...numberStyle,
-        value: date ? localExcelDate(date) : "Not recorded",
+        value: date ? storeWallTime(date) : "Not recorded",
         format: date ? excelDateFormat : undefined,
       });
       return [
